@@ -1,0 +1,7 @@
+/vendor/
+/dist/
+.phpunit.result.cache
+.phpunit.cache/
+composer.lock
+*.swp
+.DS_Store

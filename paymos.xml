@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root>
+   <name>Paymos Crypto Payments</name>
+   <key>paymos</key>
+   <state>stable</state>
+   <logo>https://raw.githubusercontent.com/Paymos-labs/glpi-paymos/main/paymos.png</logo>
+   <description>
+      <short>
+         <en>Accept crypto payments in GLPI via Paymos: 4 stablecoins (USDT, USDC, USD1, DAI) and gold-backed XAUT across 13 mainnet networks with HMAC-SHA256 API signing and verified webhooks.</en>
+      </short>
+      <long>
+         <en><![CDATA[Paymos Crypto Payments brings official [Paymos](https://paymos.io) custodial crypto payment processing to GLPI 10.0 and 11.0 with zero third-party runtime dependencies.
+
+### Highlights
+
+* **Custodial multi-asset ledger**: Unified double-entry merchant balances per asset with no forced conversion, no rolling reserves, and self-serve onboarding with no KYC/KYB gating Sandbox or Production at sign-up.
+* **5 supported settlement assets**: 4 stablecoins (`USDT`, `USDC`, `USD1`, `DAI`, 2 invoice decimals) and gold-backed `XAUT` (6 invoice decimals), plus 45 ISO 4217 fiat pricing currencies with exact 0/2/3 decimal minor-unit validation ([Supported Currencies](https://paymos.io/docs/supported-currencies)).
+* **13 mainnet deposit networks / 11 withdrawal networks**: `TRC20`, `ERC20`, `BEP20`, `POLYGON`, `ARBITRUM`, `OPTIMISM`, `BASE`, `TON`, `AVAX`, `SOL`, `NEAR` (deposit-only), `SUI` (deposit-only), and `PLASMA`.
+* **Transparent pricing**: 1.0% standard incoming processing fee (configurable 0-100% payer pass-through; reduced down to 0.3% on request for high-volume merchants) and 0% Paymos withdrawal commission (disclosed subsidised network fee only) ([Pricing](https://paymos.io/pricing)).
+* **Single shared API host**: Both Production (`pk_live_*` / `rk_live_*`) and Sandbox (`pk_test_*` / `rk_test_*`) operate on `https://api.paymos.io` with canonical HMAC-SHA256 request signing (`Authorization: HMAC-SHA256 {api_key}:{base64_hmac_sha256}` and `X-Request-Timestamp`) ([Overview](https://paymos.io/docs/overview), [Testing](https://paymos.io/docs/testing)).
+* **Hardened webhook receiver**: Constant-time `X-Webhook-Signature` verification with dual-`v1=` secret rotation, replay window enforcement, 256 KiB bounded body reads, event deduplication, and strict RFC 9457 `ProblemDetails` responses ([Webhooks](https://paymos.io/docs/webhooks), [Webhook Verification](https://paymos.io/docs/webhooks/verify), [Error Codes](https://paymos.io/docs/errors/codes)).
+* **Native GLPI security**: Stores configuration via GLPI's `Config` API with `GLPIKey` encryption at rest for secrets, `Session::checkRight('config', UPDATE)` access control, strict HTML escaping, and zero secret echo in admin forms.]]></en>
+      </long>
+   </description>
+   <homepage>https://paymos.io/docs/overview</homepage>
+   <download>https://github.com/Paymos-labs/glpi-paymos/releases</download>
+   <issues>https://github.com/Paymos-labs/glpi-paymos/issues</issues>
+   <readme>https://raw.githubusercontent.com/Paymos-labs/glpi-paymos/main/README.md</readme>
+   <changelog>https://raw.githubusercontent.com/Paymos-labs/glpi-paymos/main/CHANGELOG.md</changelog>
+   <authors>
+      <author>Paymos Labs</author>
+   </authors>
+   <versions>
+      <version>
+         <num>1.0.0</num>
+         <compatibility>~10.0.0</compatibility>
+         <compatibility>~11.0.0</compatibility>
+         <download_url>https://github.com/Paymos-labs/glpi-paymos/releases/download/v1.0.0/paymos-1.0.0.tar.gz</download_url>
+      </version>
+   </versions>
+   <langs>
+      <lang>en_GB</lang>
+   </langs>
+   <license>MIT</license>
+   <tags>
+      <en>
+         <tag>payments</tag>
+         <tag>crypto</tag>
+         <tag>stablecoins</tag>
+         <tag>invoices</tag>
+         <tag>webhooks</tag>
+      </en>
+   </tags>
+</root>

@@ -1,0 +1,58 @@
+{
+  "name": "paymos/glpi-paymos",
+  "description": "Official Paymos custodial crypto payment plugin for GLPI 10.0 and 11.0 — zero runtime dependencies, HMAC-SHA256 API signing, verified webhooks, and RFC 9457 ProblemDetails.",
+  "type": "glpi-plugin",
+  "license": "MIT",
+  "keywords": [
+    "glpi",
+    "glpi-plugin",
+    "paymos",
+    "crypto",
+    "payments",
+    "stablecoins",
+    "usdt",
+    "usdc",
+    "webhooks"
+  ],
+  "homepage": "https://paymos.io/docs/overview",
+  "support": {
+    "email": "support@paymos.io",
+    "issues": "https://github.com/Paymos-labs/glpi-paymos/issues",
+    "source": "https://github.com/Paymos-labs/glpi-paymos",
+    "docs": "https://paymos.io/docs/overview"
+  },
+  "authors": [
+    {
+      "name": "Paymos Labs",
+      "email": "support@paymos.io",
+      "homepage": "https://paymos.io"
+    }
+  ],
+  "require": {
+    "php": ">=8.1",
+    "ext-curl": "*",
+    "ext-hash": "*",
+    "ext-json": "*"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^10.5"
+  },
+  "autoload": {
+    "psr-4": {
+      "GlpiPlugin\\Paymos\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "GlpiPlugin\\Paymos\\Tests\\": "tests/"
+    }
+  },
+  "scripts": {
+    "test": "phpunit --configuration phpunit.xml.dist",
+    "test:standalone": "php tests/run.php",
+    "build:release": "php scripts/build-release.php"
+  },
+  "config": {
+    "sort-packages": true
+  }
+}

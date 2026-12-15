@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ["8.1", "8.2", "8.3", "8.4"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          extensions: curl, hash, json, libxml, dom, mbstring, phar, zlib
+          tools: composer:v2
+
+      - name: Lint every PHP file
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            php -l "$file"
+          done < <(find . -type f -name '*.php' -not -path './vendor/*' -print0)
+
+      - name: Validate paymos.xml manifest and 40x40 paymos.png icon
+        run: |
+          php -r '
+            libxml_use_internal_errors(true);
+            $dom = new DOMDocument();
+            if (!$dom->load("paymos.xml")) {
+              fwrite(STDERR, "Invalid XML in paymos.xml\n");
+              exit(1);
+            }
+            $xpath = new DOMXPath($dom);
+            if ($dom->documentElement?->nodeName !== "root") {
+              fwrite(STDERR, "paymos.xml root element must be <root>\n");
+              exit(1);
+            }
+            $expected = [
+              "/root/name" => "Paymos Crypto Payments",
+              "/root/key" => "paymos",
+              "/root/state" => "stable",
+              "/root/license" => "MIT",
+              "/root/homepage" => "https://paymos.io/docs/overview",
+              "/root/versions/version[1]/num" => "1.0.0",
+              "/root/versions/version[1]/compatibility[1]" => "~10.0.0",
+              "/root/versions/version[1]/compatibility[2]" => "~11.0.0",
+              "/root/versions/version[1]/download_url" => "https://github.com/Paymos-labs/glpi-paymos/releases/download/v1.0.0/paymos-1.0.0.tar.gz",
+            ];
+            foreach ($expected as $query => $want) {
+              $got = trim((string) $xpath->evaluate("string(" . $query . ")"));
+              if ($got !== $want) {
+                fwrite(STDERR, "Mismatch at {$query}: expected {$want}, got {$got}\n");
+                exit(1);
+              }
+            }
+            $hdr = file_get_contents("paymos.png", false, null, 0, 24);
+            if (!is_string($hdr) || substr($hdr, 0, 8) !== "\x89PNG\r\n\x1a\n") {
+              fwrite(STDERR, "paymos.png is not a valid PNG file\n");
+              exit(1);
+            }
+            $dims = unpack("Nwidth/Nheight", substr($hdr, 16, 8));
+            if (($dims["width"] ?? 0) !== 40 || ($dims["height"] ?? 0) !== 40) {
+              fwrite(STDERR, "paymos.png must be exact 40x40 PNG\n");
+              exit(1);
+            }
+            echo "Manifest and icon validated cleanly.\n";
+          '
+
+      - name: Install dev dependencies and run PHPUnit + standalone test suites
+        run: |
+          composer install --no-interaction --no-progress
+          composer test
+          php tests/run.php
+
+      - name: Smoke-check release archive builder and file modes
+        run: |
+          php scripts/build-release.php
+          test -f dist/paymos-1.0.0.tar.gz
+          tar -tzf dist/paymos-1.0.0.tar.gz | grep -qx "paymos/setup.php"
+          tar -tzf dist/paymos-1.0.0.tar.gz | grep -qx "paymos/hook.php"
+          tar -tzf dist/paymos-1.0.0.tar.gz | grep -qx "paymos/paymos.xml"
+          tar -tzf dist/paymos-1.0.0.tar.gz | grep -qx "paymos/paymos.png"
+          ! tar -tzf dist/paymos-1.0.0.tar.gz | grep -q "^paymos/tests/"
+          ! tar -tzf dist/paymos-1.0.0.tar.gz | grep -q "^paymos/scripts/"
+          ! tar -tzf dist/paymos-1.0.0.tar.gz | grep -q "^paymos/\.github/"
+          ! tar -tzf dist/paymos-1.0.0.tar.gz | grep -q "^paymos/vendor/"
+          ! tar -tzf dist/paymos-1.0.0.tar.gz | grep -qx "paymos/composer.json"
+          ! tar -tzf dist/paymos-1.0.0.tar.gz | grep -qx "paymos/phpunit.xml.dist"
+          php -r '
+            $phar = new PharData("dist/paymos-1.0.0.tar.gz");
+            foreach (new RecursiveIteratorIterator($phar) as $file) {
+              $mode = $file->getPerms() & 0777;
+              if ($mode !== 0644) {
+                fwrite(STDERR, sprintf("Unexpected mode %04o for %s\n", $mode, $file->getFilename()));
+                exit(1);
+              }
+            }
+            echo "All release archive files have strict 0644 permissions.\n";
+          '
