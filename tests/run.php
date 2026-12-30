@@ -17,6 +17,7 @@ sort($testFiles);
 
 $passed = 0;
 $failed = 0;
+$executedSuites = [];
 
 foreach ($testFiles as $file) {
     require_once $file;
@@ -26,6 +27,8 @@ foreach ($testFiles as $file) {
         $failed++;
         continue;
     }
+
+    $executedSuites[] = basename($file, '.php');
 
     $ref = new ReflectionClass($className);
     if ($ref->hasMethod('setUpBeforeClass')) {
@@ -52,6 +55,13 @@ foreach ($testFiles as $file) {
             fwrite(STDERR, "FAIL {$label}: {$e->getMessage()}\n");
             fwrite(STDERR, "     at {$e->getFile()}:{$e->getLine()}\n");
         }
+    }
+}
+
+foreach (['ConfigHandlerTest', 'ConformanceVectorsTest', 'WebhookHandlerTest', 'WebhookVerifierTest'] as $requiredSuite) {
+    if (!in_array($requiredSuite, $executedSuites, true)) {
+        fwrite(STDERR, "FAIL: Required test suite did not execute: {$requiredSuite}\n");
+        $failed++;
     }
 }
 

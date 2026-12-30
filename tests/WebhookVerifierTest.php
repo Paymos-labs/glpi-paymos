@@ -193,4 +193,43 @@ final class WebhookVerifierTest extends TestCase
             }
         }
     }
+
+    public function testMatchedSecretTrackingAndEnvironmentParityHelperPreserveConformance(): void
+    {
+        $now = 1700000000;
+        self::assertFalse(WebhookVerifier::inferApiKeyIsTest('pk_live_1'));
+        self::assertFalse(WebhookVerifier::inferApiKeyIsTest('rk_live_1'));
+        self::assertTrue(WebhookVerifier::inferApiKeyIsTest('pk_test_1'));
+        self::assertTrue(WebhookVerifier::inferApiKeyIsTest('rk_test_1'));
+        self::assertNull(WebhookVerifier::inferApiKeyIsTest(''));
+
+        self::assertFalse(WebhookVerifier::inferWebhookSecretIsTest('whsec_live_1'));
+        self::assertTrue(WebhookVerifier::inferWebhookSecretIsTest('whsec_test_1'));
+        self::assertNull(WebhookVerifier::inferWebhookSecretIsTest('whsec_generic_1'));
+
+        $verifier = new WebhookVerifier(['whsec_live_p', 'whsec_test_s'], 300, Constants::MAX_WEBHOOK_BODY_BYTES, static fn(): int => $now);
+        $bodyNoFlag = '{"event_id":"evt_compat_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1"}}';
+        $sigTest = WebhookVerifier::sign($bodyNoFlag, 'whsec_test_s', $now);
+
+        // Standalone verifyAndParse stays backwards compatible for contract.json conformance (PC-06)
+        $compat = $verifier->verifyAndParse($bodyNoFlag, $sigTest, $now);
+        self::assertSame('evt_compat_1', $compat['event_id']);
+
+        $withMatched = $verifier->verifyAndParseWithMatchedSecrets($bodyNoFlag, $sigTest, $now);
+        self::assertSame(['whsec_test_s'], $withMatched['matched_secrets']);
+
+        try {
+            WebhookVerifier::assertEnvironmentParity($withMatched['payload'], $withMatched['matched_secrets']);
+            self::fail('Expected 403 environment_mismatch when data.is_test is missing.');
+        } catch (PaymosException $e) {
+            self::assertSame(403, $e->problem->status);
+            self::assertSame('environment_mismatch', $e->problem->code);
+        }
+
+        $sandboxBody = '{"event_id":"evt_sbx_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1","is_test":true}}';
+        $sigSbx = WebhookVerifier::sign($sandboxBody, 'whsec_test_s', $now);
+        $parsedSbx = $verifier->verifyAndParseWithMatchedSecrets($sandboxBody, $sigSbx, $now);
+        WebhookVerifier::assertEnvironmentParity($parsedSbx['payload'], $parsedSbx['matched_secrets'], 'pk_test_key');
+        self::assertSame(['whsec_test_s'], $parsedSbx['matched_secrets']);
+    }
 }

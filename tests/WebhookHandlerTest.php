@@ -123,7 +123,7 @@ final class WebhookHandlerTest extends TestCase
             static fn(): int => $now
         );
 
-        $body = '{"event_id":"evt_dup_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1","project_id":"prj_glpi_1"}}';
+        $body = '{"event_id":"evt_dup_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1","project_id":"prj_glpi_1","is_test":false}}';
         $sig = WebhookVerifier::sign($body, $secret, $now);
 
         // First delivery accepted
@@ -139,7 +139,7 @@ final class WebhookHandlerTest extends TestCase
         self::assertCount(1, $received);
 
         // Mismatched project_id rejected with 403 RFC 9457
-        $wrongProjBody = '{"event_id":"evt_proj_bad","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_2","project_id":"prj_other"}}';
+        $wrongProjBody = '{"event_id":"evt_proj_bad","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_2","project_id":"prj_other","is_test":false}}';
         $wrongProjResp = $handler->handle(
             'POST',
             ['X-Webhook-Signature' => WebhookVerifier::sign($wrongProjBody, $secret, $now)],
@@ -151,7 +151,7 @@ final class WebhookHandlerTest extends TestCase
 
         // Default GLPI Plugin::doHook dispatch when no custom callback is passed
         $glpiHandler = new WebhookHandler($store, null, static fn(): int => $now);
-        $hookBody = '{"event_id":"evt_hook_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_3","project_id":"prj_glpi_1"}}';
+        $hookBody = '{"event_id":"evt_hook_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_3","project_id":"prj_glpi_1","is_test":false}}';
         $hookResp = $glpiHandler->handle(
             'POST',
             ['X-Webhook-Signature' => WebhookVerifier::sign($hookBody, $secret, $now)],
@@ -170,7 +170,7 @@ final class WebhookHandlerTest extends TestCase
             },
             static fn(): int => $now
         );
-        $crashBody = '{"event_id":"evt_crash_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_4","project_id":"prj_glpi_1"}}';
+        $crashBody = '{"event_id":"evt_crash_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_4","project_id":"prj_glpi_1","is_test":false}}';
         $crashResp = $crashingHandler->handle(
             'POST',
             ['X-Webhook-Signature' => WebhookVerifier::sign($crashBody, $secret, $now)],
@@ -254,6 +254,90 @@ final class WebhookHandlerTest extends TestCase
         } finally {
             stream_wrapper_unregister($scheme);
         }
+    }
+
+    public function testEnforcesEnvironmentParityBeforeDedupAndCallbackDispatch(): void
+    {
+        $now = 1700000000;
+        $received = [];
+        $store = new InMemoryConfigStore([
+            'api_key'                  => 'pk_live_glpi_prod',
+            'webhook_secret'           => 'whsec_live_glpi_primary',
+            'webhook_secret_secondary' => 'whsec_test_glpi_conflict',
+            'webhook_tolerance_seconds' => '300',
+        ]);
+        $handler = new WebhookHandler(
+            $store,
+            static function (array $event) use (&$received): void {
+                $received[] = $event;
+            },
+            static fn(): int => $now
+        );
+
+        $badBodies = [
+            'sandbox_bool' => '{"event_id":"evt_genv_1","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_1","is_test":true}}',
+            'missing_flag' => '{"event_id":"evt_genv_2","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_2"}}',
+            'null_flag'    => '{"event_id":"evt_genv_3","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_3","is_test":null}}',
+            'string_flag'  => '{"event_id":"evt_genv_4","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_4","is_test":"false"}}',
+            'int_flag'     => '{"event_id":"evt_genv_5","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_5","is_test":0}}',
+        ];
+
+        foreach ($badBodies as $case => $body) {
+            $resp = $handler->handle(
+                'POST',
+                ['X-Webhook-Signature' => WebhookVerifier::sign($body, 'whsec_live_glpi_primary', $now)],
+                $body,
+                $now
+            );
+            self::assertSame(403, $resp['status'], 'Expected 403 for case: ' . $case);
+            self::assertSame('application/problem+json; charset=utf-8', $resp['headers']['Content-Type']);
+            self::assertSame('nosniff', $resp['headers']['X-Content-Type-Options']);
+            self::assertSame('no-store', $resp['headers']['Cache-Control']);
+            self::assertSame('environment_mismatch', json_decode($resp['body'], true, 16, JSON_THROW_ON_ERROR)['code']);
+        }
+
+        // Conflicting matched secret prefix whsec_test_glpi_conflict against pk_live_* -> 403 even with is_test=false
+        $liveBody = '{"event_id":"evt_genv_6","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_6","is_test":false}}';
+        $conflictResp = $handler->handle(
+            'POST',
+            ['X-Webhook-Signature' => WebhookVerifier::sign($liveBody, 'whsec_test_glpi_conflict', $now)],
+            $liveBody,
+            $now
+        );
+        self::assertSame(403, $conflictResp['status']);
+        self::assertSame('environment_mismatch', json_decode($conflictResp['body'], true, 16, JSON_THROW_ON_ERROR)['code']);
+        self::assertCount(0, $received);
+        self::assertSame('', $store->getValues()['processed_webhook_events'] ?? '');
+
+        // Valid live delivery (pk_live_* + whsec_live_glpi_primary + is_test=false) succeeds -> 200
+        $okResp = $handler->handle(
+            'POST',
+            ['X-Webhook-Signature' => WebhookVerifier::sign($liveBody, 'whsec_live_glpi_primary', $now)],
+            $liveBody,
+            $now
+        );
+        self::assertSame(200, $okResp['status']);
+        self::assertCount(1, $received);
+
+        // Standalone whsec_test_* without api_key rejects is_test=false and accepts is_test=true
+        $sandboxStore = new InMemoryConfigStore(['webhook_secret' => 'whsec_test_only']);
+        $sandboxHandler = new WebhookHandler($sandboxStore, static function () {}, static fn(): int => $now);
+        $wrongSandbox = $sandboxHandler->handle(
+            'POST',
+            ['X-Webhook-Signature' => WebhookVerifier::sign($liveBody, 'whsec_test_only', $now)],
+            $liveBody,
+            $now
+        );
+        self::assertSame(403, $wrongSandbox['status']);
+
+        $sandboxBody = '{"event_id":"evt_genv_7","event_type":"invoice.paid","version":1,"occurred_at":1700000000,"data":{"invoice_id":"inv_7","is_test":true}}';
+        $okSandbox = $sandboxHandler->handle(
+            'POST',
+            ['X-Webhook-Signature' => WebhookVerifier::sign($sandboxBody, 'whsec_test_only', $now)],
+            $sandboxBody,
+            $now
+        );
+        self::assertSame(200, $okSandbox['status']);
     }
 }
 

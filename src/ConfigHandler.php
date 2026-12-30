@@ -341,6 +341,34 @@ final class ConfigHandler
             $toPersist[$key] = $rawSecret;
         }
 
+        // Validate environment prefix parity across effective post-save api_key and webhook secrets.
+        $existing = $this->store->getValues();
+        $effectiveApiKey = $toPersist['api_key'];
+        $effectivePrimaryWebhookSecret = array_key_exists('webhook_secret', $toPersist)
+            ? $toPersist['webhook_secret']
+            : trim($existing['webhook_secret'] ?? '');
+        $effectiveSecondaryWebhookSecret = array_key_exists('webhook_secret_secondary', $toPersist)
+            ? $toPersist['webhook_secret_secondary']
+            : trim($existing['webhook_secret_secondary'] ?? '');
+
+        $apiKeyIsTest = WebhookVerifier::inferApiKeyIsTest($effectiveApiKey);
+        $primaryWebhookIsTest = WebhookVerifier::inferWebhookSecretIsTest($effectivePrimaryWebhookSecret);
+        $secondaryWebhookIsTest = WebhookVerifier::inferWebhookSecretIsTest($effectiveSecondaryWebhookSecret);
+
+        if ($apiKeyIsTest !== null && $primaryWebhookIsTest !== null && $apiKeyIsTest !== $primaryWebhookIsTest) {
+            $validationErrors[] = 'Primary webhook secret environment prefix (whsec_live_* / whsec_test_*) conflicts with the configured API key environment.';
+        }
+        if ($apiKeyIsTest !== null && $secondaryWebhookIsTest !== null && $apiKeyIsTest !== $secondaryWebhookIsTest) {
+            $validationErrors[] = 'Secondary webhook secret environment prefix (whsec_live_* / whsec_test_*) conflicts with the configured API key environment.';
+        }
+        if (
+            $primaryWebhookIsTest !== null
+            && $secondaryWebhookIsTest !== null
+            && $primaryWebhookIsTest !== $secondaryWebhookIsTest
+        ) {
+            $validationErrors[] = 'Primary and secondary webhook secret environment prefixes (whsec_live_* / whsec_test_*) must match.';
+        }
+
         if ($validationErrors !== []) {
             return [
                 'saved'             => false,

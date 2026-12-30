@@ -265,4 +265,74 @@ final class ConfigHandlerTest extends TestCase
         self::assertSame('Forbidden', trim($joined));
         self::assertStringNotContainsString('<form', $joined);
     }
+
+    public function testRejectsConflictingApiKeyAndWebhookSecretEnvironmentPrefixesAtomically(): void
+    {
+        $store = new InMemoryConfigStore([
+            'api_key'        => 'pk_test_existing_1234',
+            'webhook_secret' => 'whsec_test_existing_1234',
+        ]);
+        $handler = new ConfigHandler($store);
+
+        // 1. Switching api_key to live while existing stored webhook_secret is whsec_test_* fails closed
+        $switchConflict = $handler->handlePost([
+            'update'                    => '1',
+            'api_key'                   => 'pk_live_switch_1234',
+            'webhook_secret'            => '',
+            'default_currency'          => 'USD',
+            'webhook_tolerance_seconds' => '300',
+            'http_timeout_seconds'      => '15',
+            'customer_fee_percent'      => '0',
+        ]);
+        self::assertFalse($switchConflict['saved']);
+        self::assertTrue($switchConflict['validation_errors'] !== []);
+        self::assertSame('pk_test_existing_1234', $store->getValues()['api_key']);
+        self::assertSame('whsec_test_existing_1234', $store->getValues()['webhook_secret']);
+
+        // 2. Submitting pk_live_* with whsec_test_* secondary secret fails closed
+        $secondaryConflict = $handler->handlePost([
+            'update'                    => '1',
+            'api_key'                   => 'pk_live_switch_1234',
+            'webhook_secret'            => 'whsec_live_new_1234',
+            'webhook_secret_secondary'  => 'whsec_test_old_5678',
+            'default_currency'          => 'USD',
+            'webhook_tolerance_seconds' => '300',
+            'http_timeout_seconds'      => '15',
+            'customer_fee_percent'      => '0',
+        ]);
+        self::assertFalse($secondaryConflict['saved']);
+        self::assertTrue($secondaryConflict['validation_errors'] !== []);
+        self::assertSame('pk_test_existing_1234', $store->getValues()['api_key']);
+
+        // 3. Clearing or aligning whsec_live_* alongside pk_live_* succeeds
+        $aligned = $handler->handlePost([
+            'update'                    => '1',
+            'api_key'                   => 'pk_live_switch_1234',
+            'webhook_secret'            => 'whsec_live_new_1234',
+            'webhook_secret_secondary'  => 'whsec_live_prev_5678',
+            'default_currency'          => 'USD',
+            'webhook_tolerance_seconds' => '300',
+            'http_timeout_seconds'      => '15',
+            'customer_fee_percent'      => '0',
+        ]);
+        self::assertTrue($aligned['saved']);
+        self::assertSame([], $aligned['validation_errors']);
+        self::assertSame('pk_live_switch_1234', $store->getValues()['api_key']);
+        self::assertSame('whsec_live_new_1234', $store->getValues()['webhook_secret']);
+
+        // 4. Switching back to sandbox while explicitly clearing webhook_secret succeeds
+        $clearedSwitch = $handler->handlePost([
+            'update'                         => '1',
+            'api_key'                        => 'pk_test_back_1234',
+            'clear_webhook_secret'           => '1',
+            'clear_webhook_secret_secondary' => '1',
+            'default_currency'               => 'USD',
+            'webhook_tolerance_seconds'      => '300',
+            'http_timeout_seconds'           => '15',
+            'customer_fee_percent'           => '0',
+        ]);
+        self::assertTrue($clearedSwitch['saved']);
+        self::assertSame('pk_test_back_1234', $store->getValues()['api_key']);
+        self::assertSame('', $store->getValues()['webhook_secret']);
+    }
 }

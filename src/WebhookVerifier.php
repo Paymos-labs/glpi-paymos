@@ -106,6 +106,44 @@ final class WebhookVerifier
     }
 
     /**
+     * Infer expected is_test flag from a Paymos API key prefix (pk_live_/rk_live_ -> false, pk_test_/rk_test_ -> true).
+     */
+    public static function inferApiKeyIsTest(?string $apiKey): ?bool
+    {
+        if (!is_string($apiKey)) {
+            return null;
+        }
+        $trimmed = trim($apiKey);
+        if (str_starts_with($trimmed, 'pk_live_') || str_starts_with($trimmed, 'rk_live_')) {
+            return false;
+        }
+        if (str_starts_with($trimmed, 'pk_test_') || str_starts_with($trimmed, 'rk_test_')) {
+            return true;
+        }
+
+        return null;
+    }
+
+    /**
+     * Infer expected is_test flag from an explicit webhook signing secret prefix (whsec_live_ -> false, whsec_test_ -> true).
+     */
+    public static function inferWebhookSecretIsTest(?string $secret): ?bool
+    {
+        if (!is_string($secret)) {
+            return null;
+        }
+        $trimmed = trim($secret);
+        if (str_starts_with($trimmed, 'whsec_live_')) {
+            return false;
+        }
+        if (str_starts_with($trimmed, 'whsec_test_')) {
+            return true;
+        }
+
+        return null;
+    }
+
+    /**
      * Extract the single canonical X-Webhook-Signature header from an HTTP header map.
      * Fails closed if missing, empty, or duplicated; never accepts non-canonical aliases.
      *
@@ -178,6 +216,19 @@ final class WebhookVerifier
      */
     public function verifyStrict(string $rawBody, string $signatureHeader, ?int $now = null): array
     {
+        $verified = $this->verifyStrictInternal($rawBody, $signatureHeader, $now);
+
+        return [
+            'timestamp'          => $verified['timestamp'],
+            'matched_signatures' => $verified['matched_signatures'],
+        ];
+    }
+
+    /**
+     * @return array{timestamp:int, matched_signatures:int, matched_secrets:list<string>}
+     */
+    private function verifyStrictInternal(string $rawBody, string $signatureHeader, ?int $now = null): array
+    {
         if (strlen($rawBody) > $this->maxBodyBytes) {
             throw PaymosException::fromCode(
                 413,
@@ -199,13 +250,19 @@ final class WebhookVerifier
         $activeSecrets = $hasConfiguredSecrets ? $this->secrets : [hash('sha256', 'paymos_dummy_constant_time_key')];
 
         $matchedCount = 0;
+        $matchedSecrets = [];
         // Evaluate every secret against every v1 digest without early exit to avoid timing leaks.
         foreach ($activeSecrets as $secret) {
             $expected = hash_hmac('sha256', $signedPayload, $secret);
+            $secretMatched = false;
             foreach ($signatures as $candidate) {
                 if (hash_equals($expected, $candidate)) {
                     $matchedCount++;
+                    $secretMatched = true;
                 }
+            }
+            if ($secretMatched && $hasConfiguredSecrets) {
+                $matchedSecrets[] = $secret;
             }
         }
 
@@ -216,6 +273,7 @@ final class WebhookVerifier
         return [
             'timestamp'          => $timestamp,
             'matched_signatures' => $matchedCount,
+            'matched_secrets'    => $matchedSecrets,
         ];
     }
 
@@ -237,6 +295,8 @@ final class WebhookVerifier
      * Verify signature against exact raw bytes FIRST, then depth-bounded JSON decode
      * and validate the Paymos webhook envelope schema.
      *
+     * Preserves default backwards-compatible behavior for standalone conformance tests.
+     *
      * @param list<int> $allowedVersions Supported envelope schema versions (default: [1, 2]).
      * @return array<string, mixed>
      */
@@ -246,7 +306,24 @@ final class WebhookVerifier
         ?int $now = null,
         array $allowedVersions = [1, 2]
     ): array {
-        $this->verifyStrict($rawBody, $signatureHeader, $now);
+        return $this->verifyAndParseWithMatchedSecrets($rawBody, $signatureHeader, $now, $allowedVersions)['payload'];
+    }
+
+    /**
+     * Verify signature against exact raw bytes FIRST, then depth-bounded JSON decode
+     * and validate the Paymos webhook envelope schema, returning matched signing secret(s)
+     * for HTTP handler environment parity enforcement.
+     *
+     * @param list<int> $allowedVersions Supported envelope schema versions (default: [1, 2]).
+     * @return array{timestamp:int, matched_signatures:int, matched_secrets:list<string>, payload:array<string, mixed>}
+     */
+    public function verifyAndParseWithMatchedSecrets(
+        string $rawBody,
+        string $signatureHeader,
+        ?int $now = null,
+        array $allowedVersions = [1, 2]
+    ): array {
+        $verified = $this->verifyStrictInternal($rawBody, $signatureHeader, $now);
 
         if (trim($rawBody) === '') {
             throw PaymosException::fromCode(
@@ -331,7 +408,89 @@ final class WebhookVerifier
             );
         }
 
-        return $decoded;
+        return [
+            'timestamp'          => $verified['timestamp'],
+            'matched_signatures' => $verified['matched_signatures'],
+            'matched_secrets'    => $verified['matched_secrets'],
+            'payload'            => $decoded,
+        ];
+    }
+
+    /**
+     * Convenience entry point accepting an HTTP header map directly and returning matched secrets.
+     *
+     * @param array<string, string|list<string>> $headers
+     * @param list<int>                          $allowedVersions
+     * @return array{timestamp:int, matched_signatures:int, matched_secrets:list<string>, payload:array<string, mixed>}
+     */
+    public function verifyAndParseFromHeadersWithMatchedSecrets(
+        string $rawBody,
+        array $headers,
+        ?int $now = null,
+        array $allowedVersions = [1, 2]
+    ): array {
+        $signatureHeader = self::extractSignatureHeader($headers);
+
+        return $this->verifyAndParseWithMatchedSecrets($rawBody, $signatureHeader, $now, $allowedVersions);
+    }
+
+    /**
+     * Enforce fail-closed environment parity across configured API key, matched webhook secret
+     * prefix (whsec_live_ / whsec_test_), and strict boolean data.is_test.
+     *
+     * @param array<string, mixed> $payload
+     * @param list<string>         $matchedSecrets
+     */
+    public static function assertEnvironmentParity(
+        array $payload,
+        array $matchedSecrets = [],
+        ?string $apiKey = null
+    ): void {
+        /** @var list<bool> $expectations */
+        $expectations = [];
+
+        $apiKeyIsTest = self::inferApiKeyIsTest($apiKey);
+        if ($apiKeyIsTest !== null) {
+            $expectations[] = $apiKeyIsTest;
+        }
+
+        foreach ($matchedSecrets as $secret) {
+            $secretIsTest = self::inferWebhookSecretIsTest($secret);
+            if ($secretIsTest !== null) {
+                $expectations[] = $secretIsTest;
+            }
+        }
+
+        if ($expectations === []) {
+            return;
+        }
+
+        $expectedIsTest = $expectations[0];
+        foreach ($expectations as $item) {
+            if ($item !== $expectedIsTest) {
+                throw PaymosException::fromCode(
+                    403,
+                    'environment_mismatch',
+                    'Forbidden',
+                    'Webhook environment does not match configured Paymos environment.'
+                );
+            }
+        }
+
+        $data = $payload['data'] ?? null;
+        if (
+            !is_array($data)
+            || !array_key_exists('is_test', $data)
+            || !is_bool($data['is_test'])
+            || $data['is_test'] !== $expectedIsTest
+        ) {
+            throw PaymosException::fromCode(
+                403,
+                'environment_mismatch',
+                'Forbidden',
+                'Webhook payload environment does not match configured Paymos environment.'
+            );
+        }
     }
 
     /**

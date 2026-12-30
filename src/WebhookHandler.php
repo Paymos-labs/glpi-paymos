@@ -92,7 +92,14 @@ final class WebhookHandler
                 $this->clock
             );
 
-            $event = $verifier->verifyAndParseFromHeaders($rawBody, $headers, $now);
+            $verified = $verifier->verifyAndParseFromHeadersWithMatchedSecrets($rawBody, $headers, $now);
+            $event = $verified['payload'];
+
+            WebhookVerifier::assertEnvironmentParity(
+                $event,
+                $verified['matched_secrets'],
+                $config['api_key'] ?? ''
+            );
 
             $eventId = (string) $event['event_id'];
             $eventType = (string) $event['event_type'];
